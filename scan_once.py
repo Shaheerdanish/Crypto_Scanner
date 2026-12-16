@@ -16,34 +16,40 @@ async def main() -> None:
         raise ValueError("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing")
 
     bot = Bot(token=TELEGRAM_BOT_TOKEN)
-    os.makedirs("charts", exist_ok=True)
+    summary_lines = [f"Crypto Scanner {TIMEFRAME} summary"]
 
     for symbol in WATCHLIST:
-        # One bad symbol must not kill the whole scan.
         try:
             df = fetch_market_df(symbol=symbol, timeframe=TIMEFRAME, limit=300)
             df = add_features(df)
             signal = build_signal(df, symbol=symbol, min_score=MIN_SCORE)
 
-            if signal["side"] == "NO_TRADE":
-                print(symbol, "NO_TRADE", signal["score"])
-                continue
-
-            chart_path = plot_signal_chart(
-                df,
-                signal,
-                output_path=f"charts/{symbol.replace('/', '_')}.png",
+            summary_lines.append(
+                f"{symbol}: {signal['side']} | Score {signal['score']}/100 | Price {signal['entry']:.6f}"
             )
-            with open(chart_path, "rb") as photo:
-                await bot.send_photo(
-                    chat_id=TELEGRAM_CHAT_ID,
-                    photo=photo,
-                    caption=format_signal(signal),
+            print(symbol, signal["side"], signal["score"])
+
+            if signal["side"] != "NO_TRADE":
+                os.makedirs("charts", exist_ok=True)
+                chart_path = plot_signal_chart(
+                    df,
+                    signal,
+                    output_path=f"charts/{symbol.replace('/', '_')}.png",
                 )
-            print(symbol, signal["side"], signal["score"], "sent")
-        except Exception as e:
-            print(symbol, "ERROR (skipped):", e)
-            continue
+                with open(chart_path, "rb") as photo:
+                    await bot.send_photo(
+                        chat_id=TELEGRAM_CHAT_ID,
+                        photo=photo,
+                        caption=format_signal(signal),
+                    )
+
+        except Exception as error:
+            summary_lines.append(f"{symbol}: ERROR {error}")
+            print(symbol, "ERROR", error)
+
+    summary_lines.append("Paper research only. Not financial advice.")
+    await bot.send_message(chat_id=TELEGRAM_CHAT_ID, text="\n".join(summary_lines))
+    print("Summary sent to Telegram")
 
 
 if __name__ == "__main__":
