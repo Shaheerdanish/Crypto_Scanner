@@ -1,5 +1,6 @@
 import asyncio
 import os
+from journal.paper_journal import log_signal
 
 from telegram import Bot
 
@@ -23,6 +24,7 @@ async def main() -> None:
             df = fetch_market_df(symbol=symbol, timeframe=TIMEFRAME, limit=300)
             df = add_features(df)
             signal = build_signal(df, symbol=symbol, min_score=MIN_SCORE)
+            log_signal(signal)
 
             summary_lines.append(
                 f"{symbol}: {signal['side']} | Score {signal['score']}/100 | Price {signal['entry']:.6f}"
