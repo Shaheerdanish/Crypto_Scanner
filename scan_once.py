@@ -1,69 +1,65 @@
+from data.coinfuty import fetch_coinfuty_markets, coinfuty_long_score
 import os, asyncio
-from typing import cast
-import pandas as pd
 from telegram import Bot
 from config import WATCHLIST, MIN_SCORE
 from data.exchange import fetch_market_df
-from data.coinfuty import fetch_coinfuty_markets, get_float
+from data.coinfuty import fetch_coinfuty_markets, coinfuty_long_score
 from features.indicators import add_features
 from strategy.signals import build_signal
+from strategy.liquidity import secure_long_levels
+from strategy.risk import atr, trade_allowed
 
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "8194967671")
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 
 async def send(text):
-    if TOKEN:
+    if TOKEN and CHAT_ID:
         await Bot(TOKEN).send_message(chat_id=CHAT_ID, text=text)
-
-def coinfuty_bonus(symbol, markets):
-    base = symbol.split("/")[0].upper()
-    row = markets.get(base, {})
-    if not row:
-        return 0, "Coinfuty: no data"
-    oi = get_float(row, ["oi_change_24h", "open_interest_change_24h", "oi24h", "oi_24h_change"])
-    funding = get_float(row, ["funding", "funding_rate", "funding_apr"])
-    ls = get_float(row, ["long_short_ratio", "longShortRatio", "ls_ratio"], 1.0)
-    vol = get_float(row, ["volume_change_24h", "volume_24h_change", "vol24h_change"])
-    ch24 = get_float(row, ["price_change_24h", "change_24h", "price24h"])
-    score = 0
-    if oi > 0: score += 5
-    if funding <= 0.01: score += 5
-    if ls < 1.0: score += 5
-    if vol > 0: score += 5
-    if 2 <= ch24 <= 15: score += 5
-    return score, f"Coinfuty OI24h {oi:.2f}% | Funding {funding} | L/S {ls} | VolCh {vol:.2f}% | 24h {ch24:.2f}%"
 
 async def main():
     markets = fetch_coinfuty_markets()
-    alerts = []
-    errors = 0
+    alerts, errors = [], 0
     for symbol in WATCHLIST:
         try:
             df = add_features(fetch_market_df(symbol))
             sig = build_signal(df, symbol)
-            bonus, line = coinfuty_bonus(symbol, markets)
-            total = sig.get("score", 0) + bonus
-            print(symbol, sig.get("side"), "score", total, line)
-            if sig.get("side") == "LONG" and total >= max(MIN_SCORE, 80):
-                entry = sig["entry"]; sl = sig["stop_loss"]
-                tp1 = entry * 1.10; tp2 = entry * 1.25
-                alerts.append(
-                    f"LONG WATCH — {symbol} Score {total}/100\n"
-                    f"Entry zone: {entry:.6g} (only on retest hold)\n"
-                    f"Stop loss: {sl:.6g}\n"
-                    f"TP1: {tp1:.6g} (+10%)\n"
-                    f"TP2 stretch: {tp2:.6g} (+25% only if momentum continues)\n"
-                    f"{line}\n"
-                    f"Invalidation: 15m close below stop loss\n"
-                    f"Risk: 0.5% equity, max 3x. Paper research only, not financial advice."
-                )
+            base = symbol.split("/")[0].upper()
+            bonus, reasons, cdata = coinfuty_long_score(markets.get(base))
+            total = min(100, sig.get("score", 0) + bonus)
+            print(symbol, sig.get("side"), "score", total, reasons)
+            if sig.get("side") != "LONG" or total < max(MIN_SCORE, 80):
+                continue
+            if not cdata.get("data"):
+                print(symbol, "WATCH only: Coinfuty no data")
+                continue
+            entry = float(sig["entry"])
+            levels = secure_long_levels(entry, df, atr(df))
+            if not levels.get("ok"):
+                print(symbol, "SKIP levels:", levels.get("reason"))
+                continue
+            ok, why = trade_allowed(entry, levels["stop"], levels["tp1"], atr(df))
+            if not ok:
+                print(symbol, "SKIP risk:", why)
+                continue
+            tp2_line = f"TP2 liquidity: {levels['tp2']:.6g} ({levels['rr2']}R)\n" if levels.get("tp2") else ""
+            alerts.append((total,
+                f"LONG WATCH — {symbol} Score {total}/100\n"
+                f"Entry zone: {entry:.6g} (only on retest hold)\n"
+                f"Stop loss: {levels['stop']:.6g} ({levels['sl_source']})\n"
+                f"TP1 liquidity: {levels['tp1']:.6g} ({levels['rr1']}R)\n"
+                f"{tp2_line}"
+                f"Coinfuty: {', '.join(reasons)}\n"
+                f"Invalidation: 15m close below stop loss\n"
+                f"Risk: 0.5% equity, max 3x. Paper research only, not financial advice."
+            ))
         except Exception as e:
             errors += 1
             print("ERROR", symbol, e)
-    for a in alerts[:1]:
+    # Best setups first: never drop a 95 because it was 4th in WATCHLIST order
+    for _score, a in sorted(alerts, key=lambda x: x[0], reverse=True)[:3]:
         await send(a)
     if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
-        await send(f"Coinfuty scanner test done. Alerts: {len(alerts)} Errors: {errors} Coins: {len(WATCHLIST)}")
+        await send(f"Scanner test done. Alerts: {len(alerts)} Errors: {errors} Coins: {len(WATCHLIST)}")
 
 if __name__ == "__main__":
     asyncio.run(main())
