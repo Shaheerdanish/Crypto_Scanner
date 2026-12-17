@@ -1,7 +1,7 @@
 import pandas as pd
 
 from features.indicators import wilder_rsi, add_features
-from strategy.risk import position_size, liquidation_warning
+from strategy.risk_old_backup import position_size, liquidation_warning
 
 
 def test_rsi_bounds():
